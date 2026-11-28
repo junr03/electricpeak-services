@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createChatGPTSession } from "../lib/inference/chatgpt/session.mjs";
 import { waitForDatabase, waitForModels } from "./readiness.mjs";
 
 const state = process.env.OPENDASHBOARDS_STATE_DIR || "/data";
@@ -17,14 +18,18 @@ if (process.argv[2] === "init") {
       throw new Error(`Invalid state file: ${name}`);
     }
   }
+  if (process.env.CHATGPT_AUTH_DIR) await createChatGPTSession(process.env.CHATGPT_AUTH_DIR).prepare();
   process.exit(0);
 }
 
 const read = (name) => readFileSync(`${state}/${name}`, "utf8").trim();
-if (!process.env.LLM_BASE_URL?.trim() || !process.env.LLM_MODEL?.trim()) {
+const backend = process.env.LLM_BACKEND || "openai-compatible";
+if (!["openai-compatible", "chatgpt"].includes(backend)) throw new Error("LLM_BACKEND must be openai-compatible or chatgpt");
+if (backend === "chatgpt" && !process.env.CHATGPT_AUTH_DIR?.startsWith("/")) throw new Error("CHATGPT_AUTH_DIR must identify a protected writable directory");
+if (!process.env.LLM_MODEL?.trim() || backend === "openai-compatible" && !process.env.LLM_BASE_URL?.trim()) {
   throw new Error("LLM_BASE_URL and LLM_MODEL must identify your inference server and model");
 }
-if (process.env.LLM_API_KEY_FILE) {
+if (backend === "openai-compatible" && process.env.LLM_API_KEY_FILE) {
   process.env.LLM_API_KEY = readFileSync(process.env.LLM_API_KEY_FILE, "utf8").trim();
   if (!process.env.LLM_API_KEY) throw new Error("Inference API key file is empty");
 }
@@ -46,7 +51,7 @@ Object.assign(process.env, {
 // Compose describes ordering; readiness belongs to the container so it also
 // works with orchestrators that omit Compose's service_healthy condition.
 await waitForDatabase(process.env.DATABASE_URL);
-if (process.env.LLM_WAIT_FOR_MODELS === "true") {
+if (backend === "openai-compatible" && process.env.LLM_WAIT_FOR_MODELS === "true") {
   await waitForModels({
     baseUrl: process.env.LLM_BASE_URL,
     models: [...new Set([process.env.LLM_MODEL, process.env.LLM_DASHBOARD_MODEL].filter(Boolean))],

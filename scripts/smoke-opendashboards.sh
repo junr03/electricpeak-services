@@ -118,3 +118,21 @@ if docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --c
 fi
 grep -Fq 'LLM_BASE_URL and LLM_MODEL' "$fixture/missing-inference.log"
 echo 'OpenDashboards: persistent credentials, migrations and missing-inference rejection passed'
+
+# ChatGPT readiness is independent of Ollama; an unconnected operator can reach
+# setup even with LLM_WAIT_FOR_MODELS=true and an unreachable local endpoint.
+docker rm -f "$app" >/dev/null
+docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --cap-drop ALL \
+  -e CHATGPT_AUTH_DIR=/data/chatgpt -v "$fixture/state:/data" "$image" init
+[[ $(stat -c %a "$fixture/state/chatgpt") == 700 ]]
+docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$network" \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp --tmpfs "/app/.next/cache:uid=$smoke_uid,gid=$smoke_gid" \
+  -p 127.0.0.1::3000 -e APP_ORIGIN=https://dashboards.example.invalid \
+  -e LLM_BACKEND=chatgpt -e CHATGPT_AUTH_DIR=/chatgpt -e LLM_MODEL=fixture-chatgpt-model \
+  -e LLM_WAIT_FOR_MODELS=true -e LLM_BASE_URL=http://unreachable-ollama:11434/v1 \
+  -v "$fixture/state:/data:ro" -v "$fixture/state/chatgpt:/chatgpt" "$image" >/dev/null
+port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
+python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password"
+docker exec "$app" node scripts/chatgpt-auth.mjs status --dir /chatgpt | grep -Fq '"connected": false'
+echo 'OpenDashboards: ChatGPT setup starts independently of local model readiness; protected credential mount and helper passed'
