@@ -1,7 +1,7 @@
 # OpenDashboards container
 
 Packages the independent MIT-licensed [junr03/opendashboards fork](https://github.com/junr03/opendashboards)
-at `9c9279cdbe4e1da9138632571919b4a9bdf586b1`, pinned by archive checksum and frozen
+at `10164d47eec466dc18bbe7317aed8ff188f208fa`, pinned by archive checksum and frozen
 pnpm lockfile. Node and PostgreSQL images are digest-pinned. Inference orchestration,
 dashboard generation/repair, QuickJS execution, dashboard versions, chat history,
 password login and signed sessions are supplied by the fork. No Thesys key or
@@ -88,3 +88,32 @@ bash scripts/smoke-opendashboards-ollama.sh opendashboards-ollama:test
 
 The inference smoke test uses a CLI fixture to check missing-model downloads,
 cached restart, failed downloads and shutdown without fetching real weights.
+
+## Inference performance
+
+Set `LLM_PERFORMANCE_METRICS=true` in deployment Compose to enable the fork's
+expandable per-turn Build panel and numeric `inference_call`/`inference_turn`
+stdout records. The default is false. No Nix setting, secret, extra container or
+DB migration is required. The feature measures actual SDK attempts (including
+retries), separates chat and dashboard generation, and excludes prompts, outputs,
+SQL, tool arguments, user/data-source identities and credentials from metrics.
+Unknown usage and first-token latency for buffered calls remain unavailable.
+
+From a checkout of the matching fork, aggregate a real usage session:
+
+```sh
+docker logs --since 30m opendashboards 2>&1 | node scripts/inference-performance-report.mjs
+```
+
+The reporter supports `--json`. Effective token throughput includes loading,
+queueing and prompt processing. A separate fixed-prompt native Ollama baseline
+measures load/prefill/decode durations:
+
+```sh
+docker exec -i opendashboards node --input-type=module < scripts/benchmark-ollama.mjs
+```
+
+These tools and metric definitions are documented in the fork's self-hosting
+guide. Container log retention controls the history; in-app summaries are
+transient. The image build runs transport/privacy and report-statistics checks
+alongside the existing packaging compatibility and readiness tests.
