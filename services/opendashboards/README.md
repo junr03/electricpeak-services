@@ -139,3 +139,32 @@ Ollama or another billing path. Keep model provisioning separate from the app's
 selected model so switching to ChatGPT cannot ask Ollama to pull an OpenAI model.
 The packaging tests exercise both startup modes; source tests cover signed OAuth
 identity and the actual SDK tool loop through a local Responses fixture.
+
+## Claude subscription backend
+
+`LLM_BACKEND=claude-code` runs the official Agent SDK’s bundled, unmodified Claude
+Code runtime. Set `LLM_MODEL=sonnet` (or an explicit supported model ID) and
+`CLAUDE_CONFIG_DIR=/claude`. Mount a separate writable persistent directory at
+that path, owned by the app user with mode `0700`. Supply `CLAUDE_CONFIG_DIR` to
+the image’s `init` command to initialize it; the normal entrypoint validates it.
+No additional inference container, port or Nix service option is required.
+
+Sign in interactively using Claude Code’s own browser flow:
+
+```sh
+docker exec -it opendashboards node scripts/claude-auth.mjs login
+docker exec opendashboards node scripts/claude-auth.mjs status
+```
+
+Select the Claude subscription account. The runtime owns credential storage and
+refresh; do not import tokens into OpenDashboards or set API credentials for this
+backend. It exposes only the app’s registered tools through in-process MCP,
+clears inherited API/provider settings, and does not fall back to API billing.
+The source fork’s `docs/claude-inference.md` documents plan eligibility, sign-out,
+usage limits, history and native model-round performance measurement semantics.
+
+ChatGPT and Ollama remain alternatives. Both hosted modes skip local model
+readiness and start while signed out. Credential directories are separate;
+Ollama’s provisioned model remains independent from the selected hosted model.
+Packaging smoke tests check native CLI availability, signed-out startup, protected
+mounts and authenticated status/settings pages without making paid model calls.
