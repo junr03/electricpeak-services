@@ -168,3 +168,22 @@ readiness and start while signed out. Credential directories are separate;
 Ollama’s provisioned model remains independent from the selected hosted model.
 Packaging smoke tests check native CLI availability, signed-out startup, protected
 mounts and authenticated status/settings pages without making paid model calls.
+
+### Model picker
+
+Set `LLM_MODELS` in Compose to a JSON array of additional choices, each with
+`id`, `label`, `backend`, and `model` (optional `dashboardModel`). The existing
+`LLM_BACKEND`/`LLM_MODEL` pair remains the default. For example:
+
+```yaml
+LLM_MODELS: >-
+  [{"id":"opus","label":"Claude Opus","backend":"claude-code","model":"opus"},
+   {"id":"qwen","label":"Local Qwen","backend":"openai-compatible","model":"qwen3:8b"}]
+```
+
+Each configured hosted backend needs its existing protected auth mount and login.
+Startup validates the catalog and prepares all enabled auth directories, and loads
+`LLM_API_KEY_FILE` whenever an OpenAI-compatible choice is enabled. Optional local
+models do not block a hosted default's startup; provision their Ollama models
+separately. The picker remembers choices per app in the browser, and each turn
+uses its choice for chat and nested dashboard generation.

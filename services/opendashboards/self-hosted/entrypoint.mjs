@@ -1,3 +1,4 @@
+import { inferenceModels } from "../config/inference-models.ts";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -27,15 +28,16 @@ if (process.argv[2] === "init") {
 const read = (name) => readFileSync(`${state}/${name}`, "utf8").trim();
 const backend = process.env.LLM_BACKEND || "openai-compatible";
 if (!["openai-compatible", "chatgpt", "claude-code"].includes(backend)) throw new Error("LLM_BACKEND must be openai-compatible, chatgpt or claude-code");
-const credentialVariable = { chatgpt: "CHATGPT_AUTH_DIR", "claude-code": "CLAUDE_CONFIG_DIR" }[backend];
-if (credentialVariable) {
+const choices = inferenceModels({ backend, model: process.env.LLM_MODEL ?? "", dashboardModel: process.env.LLM_DASHBOARD_MODEL ?? process.env.LLM_MODEL ?? "", modelsJson: process.env.LLM_MODELS ?? "" });
+const backends = new Set(choices.map(choice => choice.backend));
+for (const credentialVariable of [backends.has("chatgpt") && "CHATGPT_AUTH_DIR", backends.has("claude-code") && "CLAUDE_CONFIG_DIR"].filter(Boolean)) {
   if (!process.env[credentialVariable]?.startsWith("/")) throw new Error(`${credentialVariable} must identify a protected writable directory`);
   await preparePrivateDirectory(process.env[credentialVariable]);
 }
-if (!process.env.LLM_MODEL?.trim() || backend === "openai-compatible" && !process.env.LLM_BASE_URL?.trim()) {
+if (!process.env.LLM_MODEL?.trim() || backends.has("openai-compatible") && !process.env.LLM_BASE_URL?.trim()) {
   throw new Error("LLM_BASE_URL and LLM_MODEL must identify your inference server and model");
 }
-if (backend === "openai-compatible" && process.env.LLM_API_KEY_FILE) {
+if (backends.has("openai-compatible") && process.env.LLM_API_KEY_FILE) {
   process.env.LLM_API_KEY = readFileSync(process.env.LLM_API_KEY_FILE, "utf8").trim();
   if (!process.env.LLM_API_KEY) throw new Error("Inference API key file is empty");
 }
