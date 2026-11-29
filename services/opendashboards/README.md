@@ -1,7 +1,7 @@
 # OpenDashboards container
 
 Packages the independent MIT-licensed [junr03/opendashboards fork](https://github.com/junr03/opendashboards)
-at `10164d47eec466dc18bbe7317aed8ff188f208fa`, pinned by archive checksum and frozen
+at `9628012aba9cc36305aba5327d2aa8eb8e1a5ec9`, pinned by archive checksum and frozen
 pnpm lockfile. Node and PostgreSQL images are digest-pinned. Inference orchestration,
 dashboard generation/repair, QuickJS execution, dashboard versions, chat history,
 password login and signed sessions are supplied by the fork. No Thesys key or
@@ -117,3 +117,25 @@ These tools and metric definitions are documented in the fork's self-hosting
 guide. Container log retention controls the history; in-app summaries are
 transient. The image build runs transport/privacy and report-statistics checks
 alongside the existing packaging compatibility and readiness tests.
+
+## Alternate ChatGPT plan backend
+
+`LLM_BACKEND=openai-compatible` retains the current Ollama/vLLM/API-key contract.
+`LLM_BACKEND=chatgpt` selects the public Responses API with the operator's ChatGPT
+plan credentials. Set `CHATGPT_AUTH_DIR` to a protected writable container path;
+the image's init command creates it when configured. Its only writable content is
+OAuth runtime state. Auth tokens are never Compose environment values.
+
+The fork's `docs/chatgpt-inference.md` describes the local loopback sign-in helper,
+secure credential import, model catalog, explicit account/plan consent, sign-out
+and reconnection. Use the exact signed-in account's model slug in `LLM_MODEL` and
+optionally `LLM_DASHBOARD_MODEL`. Ollama readiness checks and API-key files apply
+only to the OpenAI-compatible backend. ChatGPT setup can start without a connected
+account so the operator can inspect connection status and perform import.
+
+The image includes the helper at `scripts/chatgpt-auth.mjs`. ChatGPT mode uses no
+local inference endpoint or published port, and there is no silent fallback to
+Ollama or another billing path. Keep model provisioning separate from the app's
+selected model so switching to ChatGPT cannot ask Ollama to pull an OpenAI model.
+The packaging tests exercise both startup modes; source tests cover signed OAuth
+identity and the actual SDK tool loop through a local Responses fixture.
