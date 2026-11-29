@@ -82,6 +82,11 @@ assert "HttpOnly" in set_cookie and "Secure" in set_cookie and "SameSite=strict"
 cookie = set_cookie.split(";", 1)[0]
 status = json.load(request("/api/inference", extra={"Cookie": cookie}))
 assert status["backend"] == (sys.argv[3] if len(sys.argv) > 3 else "openai-compatible"), status
+assert status["models"][0]["id"] == "default", status
+assert status["defaultModelId"] == "default", status
+if len(sys.argv) > 3 and sys.argv[3] == "claude-code":
+    assert [model["id"] for model in status["models"]] == ["default", "qwen"], status
+    assert {provider["backend"] for provider in status["providers"]} == {"claude-code", "openai-compatible"}, status
 assert status["connected"] is False and status["problem"] is None, status
 for path in ("/apps", "/connections", "/inference"):
     response = request(path, extra={"Cookie": cookie})
@@ -159,8 +164,28 @@ docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$ne
   --tmpfs /tmp --tmpfs "/app/.next/cache:uid=$smoke_uid,gid=$smoke_gid" \
   -p 127.0.0.1::3000 -e APP_ORIGIN=https://dashboards.example.invalid \
   -e LLM_BACKEND=claude-code -e CLAUDE_CONFIG_DIR=/claude -e LLM_MODEL=sonnet \
+  -e 'LLM_MODELS=[{"id":"qwen","label":"Local Qwen","backend":"openai-compatible","model":"qwen3:8b"}]' \
   -e LLM_WAIT_FOR_MODELS=true -e LLM_BASE_URL=http://unreachable-ollama:11434/v1 \
   -v "$fixture/state:/data:ro" -v "$fixture/state/claude:/claude" "$image" >/dev/null
 port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
 python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password" claude-code
 echo 'OpenDashboards: native Claude runtime, isolated sign-out status, protected mount and independent startup passed'
+
+# Validate catalog and alternate backend credentials before waiting on a database.
+if docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --cap-drop ALL \
+  -e APP_ORIGIN=https://dashboards.example.invalid -e LLM_MODEL=fixture \
+  -e 'LLM_MODELS=[{"id":"bad","label":"Bad","backend":"unknown","model":"fixture"}]' \
+  -v "$fixture/state:/data:ro" "$image" > "$fixture/invalid-models.log" 2>&1; then
+  echo 'Container unexpectedly accepted an invalid model catalog' >&2
+  exit 1
+fi
+grep -Fq 'LLM_MODELS must be a JSON array' "$fixture/invalid-models.log"
+if docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --cap-drop ALL \
+  -e APP_ORIGIN=https://dashboards.example.invalid -e LLM_MODEL=fixture \
+  -e 'LLM_MODELS=[{"id":"hosted","label":"Hosted","backend":"chatgpt","model":"fixture"}]' \
+  -v "$fixture/state:/data:ro" "$image" > "$fixture/missing-model-auth.log" 2>&1; then
+  echo 'Container unexpectedly accepted a hosted model without its protected directory' >&2
+  exit 1
+fi
+grep -Fq 'CHATGPT_AUTH_DIR must identify a protected writable directory' "$fixture/missing-model-auth.log"
+echo 'OpenDashboards: model catalog metadata, validation and alternate backend credential checks passed'
