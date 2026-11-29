@@ -40,6 +40,7 @@ docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$ne
 port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
 cat > "$fixture/probe.py" <<'PY'
 import pathlib
+import json
 import sys
 import time
 import urllib.error
@@ -79,7 +80,10 @@ assert login.status == 303, login.read()
 set_cookie = login.headers["Set-Cookie"]
 assert "HttpOnly" in set_cookie and "Secure" in set_cookie and "SameSite=strict" in set_cookie
 cookie = set_cookie.split(";", 1)[0]
-for path in ("/apps", "/connections"):
+status = json.load(request("/api/inference", extra={"Cookie": cookie}))
+assert status["backend"] == (sys.argv[3] if len(sys.argv) > 3 else "openai-compatible"), status
+assert status["connected"] is False and status["problem"] is None, status
+for path in ("/apps", "/connections", "/inference"):
     response = request(path, extra={"Cookie": cookie})
     assert response.status == 200, (path, response.status, response.read())
     assert b"<html" in response.read().lower()
@@ -133,6 +137,30 @@ docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$ne
   -e LLM_WAIT_FOR_MODELS=true -e LLM_BASE_URL=http://unreachable-ollama:11434/v1 \
   -v "$fixture/state:/data:ro" -v "$fixture/state/chatgpt:/chatgpt" "$image" >/dev/null
 port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
-python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password"
+python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password" chatgpt
 docker exec "$app" node scripts/chatgpt-auth.mjs status --dir /chatgpt | grep -Fq '"connected": false'
 echo 'OpenDashboards: ChatGPT setup starts independently of local model readiness; protected credential mount and helper passed'
+
+# The bundled unmodified runtime must work in the final slim image. No model calls.
+docker rm -f "$app" >/dev/null
+docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --cap-drop ALL \
+  -e CLAUDE_CONFIG_DIR=/data/claude -v "$fixture/state:/data" "$image" init
+[[ $(stat -c %a "$fixture/state/claude") == 700 ]]
+docker run --rm --user "$smoke_uid:$smoke_gid" --network none --read-only --cap-drop ALL \
+  --tmpfs /tmp -e CLAUDE_CONFIG_DIR=/claude -v "$fixture/state/claude:/claude" \
+  --entrypoint node "$image" scripts/claude-auth.mjs status > "$fixture/claude-status.json"
+python3 - "$fixture/claude-status.json" <<'PYTHON'
+import json, sys
+value = json.load(open(sys.argv[1]))
+assert value == {"connected": False, "account": None, "problem": None}, value
+PYTHON
+docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$network" \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp --tmpfs "/app/.next/cache:uid=$smoke_uid,gid=$smoke_gid" \
+  -p 127.0.0.1::3000 -e APP_ORIGIN=https://dashboards.example.invalid \
+  -e LLM_BACKEND=claude-code -e CLAUDE_CONFIG_DIR=/claude -e LLM_MODEL=sonnet \
+  -e LLM_WAIT_FOR_MODELS=true -e LLM_BASE_URL=http://unreachable-ollama:11434/v1 \
+  -v "$fixture/state:/data:ro" -v "$fixture/state/claude:/claude" "$image" >/dev/null
+port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
+python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password" claude-code
+echo 'OpenDashboards: native Claude runtime, isolated sign-out status, protected mount and independent startup passed'

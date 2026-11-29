@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createChatGPTSession } from "../lib/inference/chatgpt/session.mjs";
+import { preparePrivateDirectory } from "../lib/inference/private-state.mjs";
 import { waitForDatabase, waitForModels } from "./readiness.mjs";
 
 const state = process.env.OPENDASHBOARDS_STATE_DIR || "/data";
@@ -19,13 +20,18 @@ if (process.argv[2] === "init") {
     }
   }
   if (process.env.CHATGPT_AUTH_DIR) await createChatGPTSession(process.env.CHATGPT_AUTH_DIR).prepare();
+  if (process.env.CLAUDE_CONFIG_DIR) await preparePrivateDirectory(process.env.CLAUDE_CONFIG_DIR);
   process.exit(0);
 }
 
 const read = (name) => readFileSync(`${state}/${name}`, "utf8").trim();
 const backend = process.env.LLM_BACKEND || "openai-compatible";
-if (!["openai-compatible", "chatgpt"].includes(backend)) throw new Error("LLM_BACKEND must be openai-compatible or chatgpt");
-if (backend === "chatgpt" && !process.env.CHATGPT_AUTH_DIR?.startsWith("/")) throw new Error("CHATGPT_AUTH_DIR must identify a protected writable directory");
+if (!["openai-compatible", "chatgpt", "claude-code"].includes(backend)) throw new Error("LLM_BACKEND must be openai-compatible, chatgpt or claude-code");
+const credentialVariable = { chatgpt: "CHATGPT_AUTH_DIR", "claude-code": "CLAUDE_CONFIG_DIR" }[backend];
+if (credentialVariable) {
+  if (!process.env[credentialVariable]?.startsWith("/")) throw new Error(`${credentialVariable} must identify a protected writable directory`);
+  await preparePrivateDirectory(process.env[credentialVariable]);
+}
 if (!process.env.LLM_MODEL?.trim() || backend === "openai-compatible" && !process.env.LLM_BASE_URL?.trim()) {
   throw new Error("LLM_BASE_URL and LLM_MODEL must identify your inference server and model");
 }
