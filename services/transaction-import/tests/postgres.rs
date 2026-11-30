@@ -19,7 +19,9 @@ fn imports_exact_values_deduplicates_files_and_rolls_back_failures() {
             .unwrap()
             .as_nanos()
     );
-    let sample = include_str!("../examples/transactions.csv").replace("Example Store", &marker);
+    let sample = include_str!("../examples/transactions.csv")
+        .replace("Example Store", &marker)
+        .replace("Example Card", &format!("{marker}-card"));
     let (header, row) = sample.split_once('\n').unwrap();
     // Identical rows can represent separate purchases. Preserve both.
     let data = format!("{header}\n{row}{row}");
@@ -32,7 +34,8 @@ fn imports_exact_values_deduplicates_files_and_rolls_back_failures() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 2,
-            skipped: 0
+            skipped: 0,
+            reconciled: 0
         }
     );
     assert_eq!(
@@ -63,7 +66,7 @@ fn imports_exact_values_deduplicates_files_and_rolls_back_failures() {
     assert_eq!(rows[0].get::<_, String>(8), "regular");
     assert_eq!(rows[0].get::<_, String>(9), "Returns");
     assert_eq!(rows[0].get::<_, String>(10), "pending");
-    assert_eq!(rows[0].get::<_, String>(11), "Example Card");
+    assert_eq!(rows[0].get::<_, String>(11), format!("{marker}-card"));
 
     let count = |client: &mut Client| -> (i64, i64) {
         let row = client
@@ -93,7 +96,7 @@ fn imports_exact_values_deduplicates_files_and_rolls_back_failures() {
     // succeeds before the second fails, proving the entire import rolls back.
     let db_failure = format!(
         "{header}\n{}{}",
-        row.replace(&marker, &format!("{marker}-new")),
+        row.replace(&format!("\"{marker}\""), &format!("\"{marker}-new\"")),
         row.replace(&marker, "bad\0name")
     );
     assert!(
@@ -118,7 +121,8 @@ fn imports_exact_values_deduplicates_files_and_rolls_back_failures() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 1,
-            skipped: 0
+            skipped: 0,
+            reconciled: 0
         }
     );
     let row = client
@@ -143,7 +147,10 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
             .unwrap()
             .as_nanos()
     );
-    let sample = include_str!("../examples/transactions.csv").replace("Example Store", &marker);
+    let sample = include_str!("../examples/transactions.csv")
+        .replace("Example Store", &marker)
+        .replace("Example Card", &format!("{marker}-card"))
+        .replace("pending", "posted");
     let (header, row) = sample.split_once('\n').unwrap();
     assert_eq!(
         import_csv(
@@ -154,15 +161,16 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 1,
-            skipped: 0
+            skipped: 0,
+            reconciled: 0
         }
     );
 
     // Local edits survive later exports, and decimal scale does not change identity.
     client.execute(
         "UPDATE transaction_import.transactions SET category = 'Edited', note = 'Keep me' WHERE name = $1", &[&marker]).unwrap();
-    let changed = row.replace("12.34", "12.3400").replace("pending", "posted");
-    let extra = row.replace(&marker, &format!("{marker}-new"));
+    let changed = row.replace("12.34", "12.3400");
+    let extra = row.replace(&format!("\"{marker}\""), &format!("\"{marker}-new\""));
     let overlap = format!("{header}\n{changed}{extra}");
     assert_eq!(
         import_csv(
@@ -173,7 +181,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 1,
-            skipped: 1
+            skipped: 1,
+            reconciled: 0
         }
     );
     let stored = client
@@ -184,7 +193,7 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap();
     assert_eq!(stored.get::<_, String>(0), "Edited");
     assert_eq!(stored.get::<_, String>(1), "Keep me");
-    assert_eq!(stored.get::<_, String>(2), "pending");
+    assert_eq!(stored.get::<_, String>(2), "posted");
 
     // One existing occurrence matches just one of three CSV occurrences.
     let repeated = format!("{header}\n{row}{row}{row}");
@@ -197,7 +206,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 2,
-            skipped: 1
+            skipped: 1,
+            reconciled: 0
         }
     );
     // A shorter or reordered export cannot add another copy or remove stored rows.
@@ -211,7 +221,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 0,
-            skipped: 3
+            skipped: 3,
+            reconciled: 0
         }
     );
     assert_eq!(
@@ -247,8 +258,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
 
     // Different merchants, accounts, masks, dates or signed amounts stay distinct.
     let variants = [
-        row.replace(&marker, &format!("{marker}-other")),
-        row.replace("Example Card", "Another Card"),
+        row.replace(&format!("\"{marker}\""), &format!("\"{marker}-other\"")),
+        row.replace(&format!("{marker}-card"), "Another Card"),
         row.replace("0007", "0008"),
         row.replace("\"0007\"", ""),
         row.replace("2026-01-15", "2026-01-16"),
@@ -266,7 +277,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 7,
-            skipped: 0
+            skipped: 0,
+            reconciled: 0
         }
     );
     // Empty optional masks also match on subsequent exports.
@@ -280,7 +292,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 0,
-            skipped: 8
+            skipped: 8,
+            reconciled: 0
         }
     );
     let empty = format!("{header}\n");
@@ -293,7 +306,8 @@ fn skips_overlap_preserves_edits_and_matches_repeated_purchases_one_for_one() {
         .unwrap(),
         ImportOutcome::Imported {
             inserted: 0,
-            skipped: 0
+            skipped: 0,
+            reconciled: 0
         } | ImportOutcome::AlreadyImported
     ));
 }
@@ -308,7 +322,9 @@ fn concurrent_overlapping_exports_do_not_duplicate_transactions() {
             .unwrap()
             .as_nanos()
     );
-    let sample = include_str!("../examples/transactions.csv").replace("Example Store", &marker);
+    let sample = include_str!("../examples/transactions.csv")
+        .replace("Example Store", &marker)
+        .replace("Example Card", &format!("{marker}-card"));
     let barrier = Arc::new(Barrier::new(2));
     let handles: Vec<_> = [sample.clone(), sample.replace("pending", "posted")]
         .into_iter()
@@ -326,19 +342,31 @@ fn concurrent_overlapping_exports_do_not_duplicate_transactions() {
         .into_iter()
         .map(|handle| handle.join().unwrap())
         .collect();
-    assert!(outcomes.contains(&ImportOutcome::Imported {
-        inserted: 1,
-        skipped: 0
-    }));
-    assert!(outcomes.contains(&ImportOutcome::Imported {
-        inserted: 0,
-        skipped: 1
-    }));
+    let total = outcomes
+        .iter()
+        .map(|o| match o {
+            ImportOutcome::Imported {
+                inserted, skipped, ..
+            } => inserted + skipped,
+            ImportOutcome::AlreadyImported => 0,
+        })
+        .sum::<usize>();
+    assert_eq!(total, 2);
     let mut client = Client::connect(&env::var("TEST_DATABASE_URL").unwrap(), NoTls).unwrap();
     assert_eq!(
         client
             .query_one(
                 "SELECT count(*) FROM transaction_import.transactions WHERE name = $1",
+                &[&marker]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        client
+            .query_one(
+                "SELECT count(*) FROM transaction_import.transactions WHERE name = $1 AND status = 'posted'",
                 &[&marker]
             )
             .unwrap()
