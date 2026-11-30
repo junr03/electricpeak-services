@@ -9,10 +9,10 @@ function replace(path, before, after) {
 // Deployment-only additions. Auth, model orchestration and execution live in the fork.
 cpSync("/overlay", ".", { recursive: true });
 replace("config/index.ts", 'import { common }', 'import { operatorPrivateDestinations } from "./operator-network";\nimport { common }');
-replace("config/index.ts", 'return { ...common, ...ENVIRONMENT_SETTINGS[name] };', `return {
-    ...common, ...ENVIRONMENT_SETTINGS[name],
+replace("config/index.ts", 'return { ...common, ...envSettings, plans: envSettings.plans ?? plansFromEnv(env) };', `return {
+    ...common, ...envSettings, plans: envSettings.plans ?? plansFromEnv(env),
     ...(process.env.OPENDASHBOARDS_SELF_HOSTED === "true" && operatorPrivateDestinations !== null
-      ? { network: { ...ENVIRONMENT_SETTINGS[name].network, privateDestinations: operatorPrivateDestinations } }
+      ? { network: { ...envSettings.network, privateDestinations: operatorPrivateDestinations } }
       : {}),
     ...(process.env.OPENDASHBOARDS_SELF_HOSTED === "true" ? { demoData: { neonProject: "", datasets: [] } } : {}),
   };`);
