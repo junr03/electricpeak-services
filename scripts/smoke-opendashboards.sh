@@ -40,6 +40,7 @@ docker run -d --init --user "$smoke_uid:$smoke_gid" --name "$app" --network "$ne
 port=$(docker port "$app" 3000/tcp | head -1 | cut -d: -f2)
 cat > "$fixture/probe.py" <<'PY'
 import pathlib
+import re
 import json
 import sys
 import time
@@ -88,7 +89,13 @@ if len(sys.argv) > 3 and sys.argv[3] == "claude-code":
     assert [model["id"] for model in status["models"]] == ["default", "qwen"], status
     assert {provider["backend"] for provider in status["providers"]} == {"claude-code", "openai-compatible"}, status
 assert status["connected"] is False and status["problem"] is None, status
-for path in ("/apps", "/connections", "/inference"):
+# /apps selects a workspace. Next can express this redirect in a streamed page.
+apps = request("/apps", extra={"Cookie": cookie})
+apps_body = apps.read().decode()
+workspace_match = re.search(r"/w/([0-9a-f-]{36})/apps", apps.headers.get("Location", "") + apps_body)
+assert workspace_match, (apps.status, apps_body[:500])
+workspace = "/w/" + workspace_match[1]
+for path in (workspace + "/apps", workspace + "/connections", workspace + "/settings", "/inference"):
     response = request(path, extra={"Cookie": cookie})
     assert response.status == 200, (path, response.status, response.read())
     assert b"<html" in response.read().lower()
@@ -97,7 +104,7 @@ print("OpenDashboards: password login, signed session, forgery rejection and app
 PY
 python3 "$fixture/probe.py" "$port" "$fixture/state/admin-password"
 [[ $(docker exec "$database" psql -U opendashboards -d opendashboards -Atc \
-  'SELECT count(*) FROM drizzle.__drizzle_migrations') == 6 ]]
+  'SELECT count(*) FROM drizzle.__drizzle_migrations') == 8 ]]
 docker exec "$database" psql -U opendashboards -d opendashboards -c \
   "CREATE TABLE smoke_retention (value text); INSERT INTO smoke_retention VALUES ('preserved');" >/dev/null
 # Restart exercises idempotent migrations with the same database and keys.

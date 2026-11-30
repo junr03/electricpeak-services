@@ -1,7 +1,7 @@
 # OpenDashboards container
 
 Packages the independent MIT-licensed [junr03/opendashboards fork](https://github.com/junr03/opendashboards)
-at `9628012aba9cc36305aba5327d2aa8eb8e1a5ec9`, pinned by archive checksum and frozen
+at `695569c8c295af4294e024e978fb949ac1c332ad`, pinned by archive checksum and frozen
 pnpm lockfile. Node and PostgreSQL images are digest-pinned. Inference orchestration,
 dashboard generation/repair, QuickJS execution, dashboard versions, chat history,
 password login and signed sessions are supplied by the fork. No Thesys key or
@@ -60,7 +60,7 @@ bash scripts/smoke-opendashboards-private-source.sh opendashboards:source-tests
 
 The build tests native/legacy encrypted credentials and operator policy loading,
 then performs a production Next.js build. The smoke test uses disposable PostgreSQL,
-checks init retention, native login/session rejection, app pages, six additive
+checks init retention, native login/session rejection, workspace pages, eight versioned
 migrations, restart retention, invalid policy and absent inference configuration.
 The TLS fixture exercises private source queries without production data.
 The fork's own browser suite covers generation, edits, local history and filters
@@ -187,3 +187,23 @@ Startup validates the catalog and prepares all enabled auth directories, and loa
 models do not block a hosted default's startup; provision their Ollama models
 separately. The picker remembers choices per app in the browser, and each turn
 uses its choice for chat and nested dashboard generation.
+
+## Workspace upgrade
+
+This image adopts [opendashboards#9](https://github.com/junr03/opendashboards/pull/9):
+workspace routes and sharing, editor-only Sources with executed query evidence,
+and automatic dashboard/access refresh. `/apps` selects the operator's workspace;
+connections now live at `/w/<workspace-id>/connections`. The password login still
+represents one operator; additional identities require Supabase configuration.
+
+Back up PostgreSQL and its encryption key before deploying. The original six
+migration records remain unchanged; `0006_orgs` and `0007_billing` follow them.
+Existing apps, connections, dashboards and chats are adopted into the same owner's
+workspace. OAuth tokens move into per-member sign-in rows. Reverting across that
+migration requires restoring the backup or moving those tokens back explicitly.
+Billing remains disabled unless the operator supplies Stripe configuration.
+
+The packaging overlay preserves the fork's optional plan settings while applying
+operator-mounted network rules and disabling demo datasets. Build checks include
+nested-query provenance and editor/viewer trace permissions. Container smoke checks
+exercise workspace app, connection and settings pages in every inference mode.
