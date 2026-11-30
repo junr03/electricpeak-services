@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
 use postgres::Client;
@@ -77,12 +79,33 @@ pub fn parse_csv(data: &[u8]) -> Result<Vec<Transaction>> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImportOutcome {
-    Imported(usize),
+    Imported { inserted: usize, skipped: usize },
     AlreadyImported,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct TransactionKey {
+    date: NaiveDate,
+    amount: Decimal,
+    name: String,
+    account: String,
+    account_mask: Option<String>,
+}
+
+impl From<&Transaction> for TransactionKey {
+    fn from(record: &Transaction) -> Self {
+        Self {
+            date: record.date,
+            amount: record.amount,
+            name: record.name.clone(),
+            account: record.account.clone(),
+            account_mask: record.account_mask.clone(),
+        }
+    }
+}
+
 /// Validate before opening a DB transaction, then commit the entire file at once.
-/// Only identical files are deduplicated: this format has no stable transaction ID.
+/// Match existing transactions one for one, preserving repeated purchases in an export.
 pub fn import_csv(client: &mut Client, source_file: &str, data: &[u8]) -> Result<ImportOutcome> {
     let records = parse_csv(data)?;
     let hash = Sha256::digest(data).to_vec();
@@ -101,13 +124,48 @@ pub fn import_csv(client: &mut Client, source_file: &str, data: &[u8]) -> Result
         return Ok(ImportOutcome::AlreadyImported);
     }
 
+    // Snapshot counts before inserting any CSV rows. A stored transaction can
+    // consume only one CSV occurrence, so repeated purchases are not collapsed.
+    let mut existing = HashMap::new();
+    if let (Some(first), Some(last)) = (
+        records.iter().map(|record| record.date).min(),
+        records.iter().map(|record| record.date).max(),
+    ) {
+        for row in tx.query(
+            "SELECT date, amount, name, account, account_mask, count(*)
+             FROM transaction_import.transactions WHERE date BETWEEN $1 AND $2
+             GROUP BY date, amount, name, account, account_mask",
+            &[&first, &last],
+        )? {
+            existing.insert(
+                TransactionKey {
+                    date: row.get(0),
+                    amount: row.get(1),
+                    name: row.get(2),
+                    account: row.get(3),
+                    account_mask: row.get(4),
+                },
+                row.get::<_, i64>(5),
+            );
+        }
+    }
+
     let statement = tx.prepare(
         "INSERT INTO transaction_import.transactions
          (import_sha256, row_number, date, name, amount, status, category,
           parent_category, excluded, tags, transaction_type, account, account_mask, note, recurring)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
     )?;
+    let mut skipped = 0;
     for (index, record) in records.iter().enumerate() {
+        match existing.get_mut(&TransactionKey::from(record)) {
+            Some(remaining) if *remaining > 0 => {
+                *remaining -= 1;
+                skipped += 1;
+                continue;
+            }
+            _ => {}
+        }
         tx.execute(
             &statement,
             &[
@@ -131,7 +189,10 @@ pub fn import_csv(client: &mut Client, source_file: &str, data: &[u8]) -> Result
         .with_context(|| format!("Cannot insert CSV data record {}", index + 1))?;
     }
     tx.commit().context("Cannot commit import")?;
-    Ok(ImportOutcome::Imported(records.len()))
+    Ok(ImportOutcome::Imported {
+        inserted: records.len() - skipped,
+        skipped,
+    })
 }
 
 #[cfg(test)]

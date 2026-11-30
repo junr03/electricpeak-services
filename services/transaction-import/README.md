@@ -64,14 +64,26 @@ an empty database before depending on a backup.
   the file. SQL uses bound parameters. The database role needs permission to
   create the `transaction_import` schema and its tables on first use.
 - SHA-256 of the original file bytes prevents importing the exact same file
-  twice, even after renaming it. Repeated rows within a file are preserved.
-  **Overlapping or modified exports can insert the same transaction again.**
-  There is no stable transaction ID, so this CLI does not guess which purchases
-  match or reconcile pending transactions with posted transactions. Use
-  non-overlapping exports. Byte changes (including line endings) count as a new
-  file.
+  twice, even after renaming it.
+- Overlapping exports are matched against stored transactions by **date, exact
+  signed amount, merchant name, account name, and account mask**. Text fields
+  match exactly; decimal scale does not matter (`12.34` matches `12.3400`).
+  Matching rows in the CSV are skipped and existing database values are kept,
+  including any local edits. Status, categories, notes, and other metadata do
+  not affect matching. A pending row that later posts with the same matching
+  fields is skipped; its stored status is not updated.
+- Matches are one for one: if the database has one matching transaction and
+  the export contains two, one is skipped and one is inserted. Repeated rows
+  within an initial export are preserved. Concurrent imports are serialized.
+  The CLI reports inserted and skipped counts. Existing duplicate rows are
+  retained.
+- There is no stable transaction ID. A changed date, amount, merchant, account,
+  or mask creates a distinct match. Separate purchases with identical matching
+  fields can only be distinguished by their occurrence count in an export;
+  use exports that include all occurrences for overlapping dates.
 - `transaction_import.imports` records the source basename (`-` for stdin),
-  row count, hash, and import time. Rows reference that import and their
+  source row count (including skipped rows), hash, and import time. An export
+  containing only existing transactions is still recorded. Rows reference that import and their
   one-based data-record number. Files are read into memory before insertion;
   this tool targets small personal exports.
 
@@ -86,8 +98,9 @@ TEST_DATABASE_URL='host=localhost user=transactions dbname=transactions' \
   cargo test --locked --test postgres -- --ignored
 ```
 
-The PostgreSQL integration test checks exact values, duplicate rows/files,
-invalid CSV, and rollback after an insert fails. It writes fixture rows into
+The PostgreSQL integration tests check exact values, duplicate files, overlapping
+exports, repeated purchases, preservation of local edits, concurrent imports,
+invalid CSV, and rollback after an insert fails. They write fixture rows into
 the test database. The repository's `scripts/smoke-transaction-import.sh` tests
 the actual container against an isolated PostgreSQL container without exposing
 ports. CI builds and tests on PRs, then publishes an image on trusted pushes
