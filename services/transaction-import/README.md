@@ -65,22 +65,32 @@ an empty database before depending on a backup.
   create the `transaction_import` schema and its tables on first use.
 - SHA-256 of the original file bytes prevents importing the exact same file
   twice, even after renaming it.
-- Overlapping exports are matched against stored transactions by **date, exact
-  signed amount, merchant name, account name, and account mask**. Text fields
-  match exactly; decimal scale does not matter (`12.34` matches `12.3400`).
-  Matching rows in the CSV are skipped and existing database values are kept,
-  including any local edits. Status, categories, notes, and other metadata do
-  not affect matching. A pending row that later posts with the same matching
-  fields is skipped; its stored status is not updated.
+- Overlapping exports of the same status are matched by **date, exact signed
+  amount, merchant name, account name, and account mask**. Text fields match
+  exactly; decimal scale does not matter (`12.34` matches `12.3400`). Matching
+  CSV rows are skipped, preserving existing database edits.
+- A posted row replaces a stored pending row when **date, signed amount,
+  account, and mask** identify one unambiguous pair. The merchant description
+  may change on settlement. The posted row keeps its banking details and import
+  provenance; the pending row supplies its category, parent, subcategory,
+  excluded and extraordinary flags, and any nonempty tags, notes or recurring
+  annotation. A changed category clears an incompatible posted subcategory.
+  Both original rows are archived in `transaction_import.pending_reconciliations`
+  before the pending row is deleted. An already stored exact posted duplicate
+  is retained rather than inserted again.
+- Posted rows are processed before pending rows regardless of CSV order.
+  An old pending snapshot cannot reintroduce a uniquely matched posted charge.
+  Multiple possible matches, unknown statuses, changed dates and changed amounts
+  are retained for review; there is no fuzzy or tip-adjusted matching.
 - Matches are one for one: if the database has one matching transaction and
-  the export contains two, one is skipped and one is inserted. Repeated rows
-  within an initial export are preserved. Concurrent imports are serialized.
-  The CLI reports inserted and skipped counts. Existing duplicate rows are
-  retained.
-- There is no stable transaction ID. A changed date, amount, merchant, account,
-  or mask creates a distinct match. Separate purchases with identical matching
+  the export contains two, one is skipped and one is inserted. Repeated purchases
+  of the same status within an initial export are preserved. Concurrent imports
+  are serialized. The CLI reports inserted, skipped and reconciled counts;
+  reconciliation is counted separately and can accompany an insert or a skip.
+- There is no stable transaction ID. Separate purchases with identical matching
   fields can only be distinguished by their occurrence count in an export;
-  use exports that include all occurrences for overlapping dates.
+  use exports that include all occurrences for overlapping dates. Exact-file
+  reimports remain a no-op, including files imported before this change.
 - `transaction_import.imports` records the source basename (`-` for stdin),
   source row count (including skipped rows), hash, and import time. An export
   containing only existing transactions is still recorded. Rows reference that import and their
@@ -95,11 +105,12 @@ cargo test --locked
 cargo clippy --all-targets --locked -- --deny warnings
 # Point this at a disposable test database:
 TEST_DATABASE_URL='host=localhost user=transactions dbname=transactions' \
-  cargo test --locked --test postgres -- --ignored
+  cargo test --locked -- --include-ignored
 ```
 
 The PostgreSQL integration tests check exact values, duplicate files, overlapping
 exports, repeated purchases, preservation of local edits, concurrent imports,
+pending settlement, annotation archives, ambiguous matches, stale snapshots,
 invalid CSV, and rollback after an insert fails. They write fixture rows into
 the test database. The repository's `scripts/smoke-transaction-import.sh` tests
 the actual container against an isolated PostgreSQL container without exposing
