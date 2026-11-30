@@ -71,7 +71,9 @@ fn main() -> Result<()> {
         .context("CSV path must name a file")?
         .to_string_lossy();
     match import_csv(&mut client, &source, &data)? {
-        ImportOutcome::Imported(count) => println!("Imported {count} transactions."),
+        ImportOutcome::Imported { inserted, skipped } => {
+            println!("Imported {inserted} transactions; skipped {skipped} existing transactions.");
+        }
         ImportOutcome::AlreadyImported => println!("Already imported this exact file; no changes."),
     }
     Ok(())

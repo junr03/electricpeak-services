@@ -50,13 +50,13 @@ query() {
   docker exec "$database" psql -X -U transactions -d transactions -Atc "$1"
 }
 
-[[ $(run_import < "$fixture") == 'Imported 1 transactions.' ]]
+[[ $(run_import < "$fixture") == 'Imported 1 transactions; skipped 0 existing transactions.' ]]
 [[ $(run_import < "$fixture") == 'Already imported this exact file; no changes.' ]]
 [[ $(query 'SELECT date, name, amount, status, category, excluded, transaction_type, account, account_mask FROM transaction_import.transactions') == '2026-01-15|Example Store|12.34|pending|Returns|t|regular|Example Card|0007' ]]
 [[ $(query 'SELECT parent_category IS NULL AND tags IS NULL AND note IS NULL AND recurring IS NULL FROM transaction_import.transactions') == t ]]
 
 # A database error on the second row must roll back the first row and audit row.
-cat "$fixture" > "$work/db-error.csv"
+sed 's/Example Store/New Store/' "$fixture" > "$work/db-error.csv"
 printf '"2026-01-15","bad\0name",1.00,"pending",,,true,,"regular","Example Card","0019",,""\n' >> "$work/db-error.csv"
 if run_import < "$work/db-error.csv"; then
   echo 'Expected PostgreSQL to reject a NUL in a text field' >&2
@@ -73,9 +73,22 @@ if run_import < "$work/invalid.csv"; then
 fi
 [[ $(query 'SELECT count(*) FROM transaction_import.transactions') == 1 ]]
 
-# Distinct identical rows must remain distinct within an export.
+# Match the existing occurrence once, preserving the extra identical purchase.
 cat "$fixture" > "$work/two-rows.csv"
 tail -n 1 "$fixture" >> "$work/two-rows.csv"
-[[ $(run_import < "$work/two-rows.csv") == 'Imported 2 transactions.' ]]
+[[ $(run_import < "$work/two-rows.csv") == 'Imported 1 transactions; skipped 1 existing transactions.' ]]
+[[ $(query 'SELECT count(*) FROM transaction_import.transactions') == 2 ]]
+
+# Local edits survive overlapping exports and changed decimal scale/status.
+query "UPDATE transaction_import.transactions SET category = 'Edited', note = 'Keep me'" >/dev/null
+sed -e 's/12.34/12.3400/' -e 's/pending/posted/' "$fixture" > "$work/overlap.csv"
+[[ $(run_import < "$work/overlap.csv") == 'Imported 0 transactions; skipped 1 existing transactions.' ]]
+[[ $(query "SELECT count(*) FROM transaction_import.transactions WHERE category = 'Edited' AND note = 'Keep me' AND status = 'pending'") == 2 ]]
+[[ $(run_import < "$work/overlap.csv") == 'Already imported this exact file; no changes.' ]]
+
+# An overlapping file can still add new merchants with the same date and amount.
+cat "$fixture" > "$work/mixed.csv"
+sed -n '2s/Example Store/Another Store/p' "$fixture" >> "$work/mixed.csv"
+[[ $(run_import < "$work/mixed.csv") == 'Imported 1 transactions; skipped 1 existing transactions.' ]]
 [[ $(query 'SELECT count(*) FROM transaction_import.transactions') == 3 ]]
 echo 'Transaction Import container smoke test passed.'
