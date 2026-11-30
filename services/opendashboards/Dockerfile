@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00
 WORKDIR /app
 # MIT-licensed OpenDashboards fork, pinned by commit and archive checksum.
 # The fork owns inference, generation, script execution, history and authentication.
-ADD --checksum=sha256:00da1f775446304ec8c608e4387ab6d0ef0d64862806675444cf14e9516ce2a8 https://codeload.github.com/junr03/opendashboards/tar.gz/695569c8c295af4294e024e978fb949ac1c332ad /tmp/upstream.tar.gz
+ADD --checksum=sha256:18f7d1512de827b5a0cdebc2739dbc713dff2ee56362e67c4b06faaa133183a9 https://codeload.github.com/junr03/opendashboards/tar.gz/0aa9684e68fa9db401cc538c91872a73a79e4cd3 /tmp/upstream.tar.gz
 RUN tar -xzf /tmp/upstream.tar.gz --strip-components=1 && rm /tmp/upstream.tar.gz
 RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
 RUN pnpm install --frozen-lockfile
