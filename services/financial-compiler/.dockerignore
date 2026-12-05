@@ -1,0 +1,5 @@
+.env
+.env.bak
+target/
+.git
+PLAID_PLAN.md
