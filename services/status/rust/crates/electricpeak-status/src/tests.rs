@@ -20,25 +20,17 @@ fn tailscale_states() {
 }
 
 #[test]
-fn zerotier_states() {
-    let online = r#"{"online":true,"address":"aaaaaaaaaa"}"#;
-    let ok = r#"[{"status":"OK"}]"#;
-    assert_eq!(parse::zerotier(online, ok).0, Status::Up);
-    assert_eq!(
-        parse::zerotier(
-            online,
-            r#"[{"status":"OK"},{"status":"REQUESTING_CONFIGURATION"}]"#
-        )
-        .0,
-        Status::Degraded
-    );
-    assert_eq!(
-        parse::zerotier(online, r#"[{"status":"ACCESS_DENIED"}]"#).0,
-        Status::Down
-    );
-    assert_eq!(parse::zerotier(online, "[]").0, Status::Down);
-    assert_eq!(parse::zerotier(r#"{"online":false}"#, ok).0, Status::Down);
-    assert_eq!(parse::zerotier("x", ok).0, Status::Unknown);
+fn snapshot_reports_current_services() {
+    let snapshot = collect(&Config {
+        output: PathBuf::new(),
+        ssh_address: "127.0.0.1:0".into(),
+    });
+    let ids: Vec<&str> = snapshot
+        .checks
+        .iter()
+        .map(|check| check.id.as_str())
+        .collect();
+    assert_eq!(ids, ["tailscale", "ssh"]);
 }
 
 #[test]
