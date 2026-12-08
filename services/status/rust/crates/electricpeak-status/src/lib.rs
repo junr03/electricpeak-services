@@ -1,5 +1,5 @@
-//! Collects a public-safe health snapshot of the home server: `ZeroTier`,
-//! `Tailscale`, SSH, and Docker containers. A timer runs the collector on the
+//! Collects a public-safe health snapshot of the home server: `Tailscale`,
+//! SSH, and Docker containers. A timer runs the collector on the
 //! host; a static web container only serves the resulting JSON.
 
 mod model;
@@ -37,7 +37,7 @@ pub fn collect(config: &Config) -> Snapshot {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let checks = vec![zerotier(), tailscale(), {
+    let checks = vec![tailscale(), {
         let (status, detail) = probes::ssh(&config.ssh_address);
         Check::new("ssh", "SSH (port 22)", status, detail)
     }];
@@ -50,17 +50,6 @@ fn tailscale() -> Check {
         Err(error) => unavailable("tailscale", &error),
     };
     Check::new("tailscale", "Tailscale", status, detail)
-}
-
-fn zerotier() -> Check {
-    let result = run("zerotier-cli", &["-j", "info"]).and_then(|info| {
-        run("zerotier-cli", &["-j", "listnetworks"]).map(|networks| (info, networks))
-    });
-    let (status, detail) = match result {
-        Ok((info, networks)) => parse::zerotier(&info, &networks),
-        Err(error) => unavailable("zerotier", &error),
-    };
-    Check::new("zerotier", "ZeroTier", status, detail)
 }
 
 /// A missing tool is `Unknown`. A tool that fails or hangs means its daemon
