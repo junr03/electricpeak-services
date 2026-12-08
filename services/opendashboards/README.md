@@ -188,6 +188,14 @@ models do not block a hosted default's startup; provision their Ollama models
 separately. The picker remembers choices per app in the browser, and each turn
 uses its choice for chat and nested dashboard generation.
 
+## Claude tool names
+
+The image includes [opendashboards#10](https://github.com/junr03/opendashboards/pull/10).
+Claude can call registered app tools using the short names found in instructions
+and saved history or their full MCP names. Both resolve to the same registered
+tool; disabled built-ins and unregistered tools remain rejected. The image build
+runs the upstream Claude regression tests, including short-name resolution.
+
 ## Workspace upgrade
 
 This image adopts [opendashboards#9](https://github.com/junr03/opendashboards/pull/9):
