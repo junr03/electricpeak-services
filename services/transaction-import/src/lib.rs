@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+mod matching;
 
 use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
+use matching::{StoredTransaction, TransactionKey, plan_import};
 use postgres::Client;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, de};
@@ -79,29 +80,12 @@ pub fn parse_csv(data: &[u8]) -> Result<Vec<Transaction>> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImportOutcome {
-    Imported { inserted: usize, skipped: usize },
+    Imported {
+        inserted: usize,
+        skipped: usize,
+        reconciled: usize,
+    },
     AlreadyImported,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-struct TransactionKey {
-    date: NaiveDate,
-    amount: Decimal,
-    name: String,
-    account: String,
-    account_mask: Option<String>,
-}
-
-impl From<&Transaction> for TransactionKey {
-    fn from(record: &Transaction) -> Self {
-        Self {
-            date: record.date,
-            amount: record.amount,
-            name: record.name.clone(),
-            account: record.account.clone(),
-            account_mask: record.account_mask.clone(),
-        }
-    }
 }
 
 /// Validate before opening a DB transaction, then commit the entire file at once.
@@ -114,6 +98,8 @@ pub fn import_csv(client: &mut Client, source_file: &str, data: &[u8]) -> Result
     tx.query_one("SELECT pg_advisory_xact_lock(76523190428901)", &[])?;
     tx.batch_execute(include_str!("../migrations/001_initial.sql"))
         .context("Cannot initialize transaction_import schema")?;
+    tx.batch_execute(include_str!("../migrations/002_pending_reconciliation.sql"))
+        .context("Cannot initialize pending reconciliation metadata")?;
     let inserted = tx.execute(
         "INSERT INTO transaction_import.imports (sha256, source_file, row_count)
          VALUES ($1, $2, $3) ON CONFLICT (sha256) DO NOTHING",
@@ -124,75 +110,127 @@ pub fn import_csv(client: &mut Client, source_file: &str, data: &[u8]) -> Result
         return Ok(ImportOutcome::AlreadyImported);
     }
 
-    // Snapshot counts before inserting any CSV rows. A stored transaction can
-    // consume only one CSV occurrence, so repeated purchases are not collapsed.
-    let mut existing = HashMap::new();
+    let mut stored = Vec::new();
     if let (Some(first), Some(last)) = (
         records.iter().map(|record| record.date).min(),
         records.iter().map(|record| record.date).max(),
     ) {
         for row in tx.query(
-            "SELECT date, amount, name, account, account_mask, count(*)
+            "SELECT id, date, amount, name, account, account_mask, status
              FROM transaction_import.transactions WHERE date BETWEEN $1 AND $2
-             GROUP BY date, amount, name, account, account_mask",
+             ORDER BY id FOR UPDATE",
             &[&first, &last],
         )? {
-            existing.insert(
-                TransactionKey {
-                    date: row.get(0),
-                    amount: row.get(1),
-                    name: row.get(2),
-                    account: row.get(3),
-                    account_mask: row.get(4),
+            stored.push(StoredTransaction {
+                id: row.get(0),
+                key: TransactionKey {
+                    date: row.get(1),
+                    amount: row.get(2),
+                    name: row.get(3),
+                    account: row.get(4),
+                    account_mask: row.get(5),
                 },
-                row.get::<_, i64>(5),
-            );
+                status: row.get(6),
+            });
         }
     }
+    let actions = plan_import(&records, stored);
 
     let statement = tx.prepare(
         "INSERT INTO transaction_import.transactions
          (import_sha256, row_number, date, name, amount, status, category,
           parent_category, excluded, tags, transaction_type, account, account_mask, note, recurring)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
     )?;
     let mut skipped = 0;
-    for (index, record) in records.iter().enumerate() {
-        match existing.get_mut(&TransactionKey::from(record)) {
-            Some(remaining) if *remaining > 0 => {
-                *remaining -= 1;
-                skipped += 1;
-                continue;
-            }
-            _ => {}
+    let mut reconciled = 0;
+    // Execute posted rows first, consistent with the matching plan.
+    let mut order: Vec<_> = (0..records.len()).collect();
+    order.sort_by_key(|&index| records[index].status != "posted");
+    for index in order {
+        let record = &records[index];
+        let action = actions[index];
+        let posted_id = if action.skip {
+            skipped += 1;
+            action.existing_id
+        } else {
+            Some(
+                tx.query_one(
+                    &statement,
+                    &[
+                        &hash,
+                        &((index + 1) as i64),
+                        &record.date,
+                        &record.name,
+                        &record.amount,
+                        &record.status,
+                        &record.category,
+                        &record.parent_category,
+                        &record.excluded,
+                        &record.tags,
+                        &record.transaction_type,
+                        &record.account,
+                        &record.account_mask,
+                        &record.note,
+                        &record.recurring,
+                    ],
+                )
+                .with_context(|| format!("Cannot insert CSV data record {}", index + 1))?
+                .get::<_, i64>(0),
+            )
+        };
+        if let Some(pending_id) = action.pending_id {
+            merge_pending(
+                &mut tx,
+                pending_id,
+                posted_id.context("Reconciliation requires a retained posted row")?,
+            )?;
+            reconciled += 1;
         }
-        tx.execute(
-            &statement,
-            &[
-                &hash,
-                &((index + 1) as i64),
-                &record.date,
-                &record.name,
-                &record.amount,
-                &record.status,
-                &record.category,
-                &record.parent_category,
-                &record.excluded,
-                &record.tags,
-                &record.transaction_type,
-                &record.account,
-                &record.account_mask,
-                &record.note,
-                &record.recurring,
-            ],
-        )
-        .with_context(|| format!("Cannot insert CSV data record {}", index + 1))?;
     }
     tx.commit().context("Cannot commit import")?;
     Ok(ImportOutcome::Imported {
         inserted: records.len() - skipped,
         skipped,
+        reconciled,
     })
+}
+
+fn merge_pending(
+    tx: &mut postgres::Transaction<'_>,
+    pending_id: i64,
+    posted_id: i64,
+) -> Result<()> {
+    let archived = tx.execute(
+        "INSERT INTO transaction_import.pending_reconciliations
+         (pending_id, posted_id, pending_row, posted_row_before)
+         SELECT p.id, s.id, to_jsonb(p), to_jsonb(s)
+         FROM transaction_import.transactions p, transaction_import.transactions s
+         WHERE p.id = $1 AND s.id = $2 AND p.status = 'pending' AND s.status = 'posted'",
+        &[&pending_id, &posted_id],
+    )?;
+    if archived != 1 {
+        bail!("Pending reconciliation no longer has both expected rows");
+    }
+    tx.execute(
+        "UPDATE transaction_import.transactions s SET
+           category = COALESCE(p.category, s.category),
+           parent_category = CASE WHEN p.category IS NOT NULL THEN p.parent_category ELSE s.parent_category END,
+           subcategory = CASE WHEN p.subcategory IS NOT NULL THEN p.subcategory
+             WHEN p.category IS NOT NULL AND p.category IS DISTINCT FROM s.category THEN NULL
+             ELSE s.subcategory END,
+           excluded = p.excluded,
+           tags = COALESCE(p.tags, s.tags), note = COALESCE(p.note, s.note),
+           recurring = COALESCE(p.recurring, s.recurring),
+           is_extraordinary = p.is_extraordinary
+         FROM transaction_import.transactions p WHERE p.id = $1 AND s.id = $2",
+        &[&pending_id, &posted_id],
+    )?;
+    tx.execute(
+        "DELETE FROM transaction_import.transactions WHERE id = $1",
+        &[&pending_id],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
